@@ -2,6 +2,7 @@
 using TaxSystem.Core.Interfaces;
 using TaxSystem.Infrastructure.Persistence;
 using TaxSystem.Infrastructure.Services;
+using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +21,14 @@ var app = builder.Build();
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+
+    // Map the Scalar UI route
+    app.MapScalarApiReference(options =>
+    {
+        options.WithTitle("Tax System API")
+               .WithTheme(ScalarTheme.DeepSpace) // Optional: Choose your favorite theme
+               .WithDefaultHttpClient(ScalarTarget.CSharp, ScalarClient.HttpClient);
+    });
 }
 
 app.UseHttpsRedirection();
