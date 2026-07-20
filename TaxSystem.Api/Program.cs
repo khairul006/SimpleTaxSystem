@@ -1,122 +1,127 @@
 // TaxSystem.Api/Program.cs
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
+using Serilog;
+using System.Reflection;
 using System.Text;
+using TaxSystem.Api.Configs;
 using TaxSystem.Core.Interfaces;
 using TaxSystem.Infrastructure.Persistence;
 using TaxSystem.Infrastructure.Services;
 
-var builder = WebApplication.CreateBuilder(args);
+// Config file path by priority: 1) /app/config/appsettings.json (Azure) 2) local (on-prem)
+string configPath = File.Exists("/app/config/appsettings.json")
+    ? "/app/config/appsettings.json"
+    : Path.Combine(AppContext.BaseDirectory, "appsettings.json");
 
-if (builder.Environment.IsDevelopment())
+if (File.Exists(configPath))
 {
-    IdentityModelEventSource.ShowPII = true;
+    var fi = new FileInfo(configPath);
+    Console.WriteLine($"[BOOT] Using file: {fi.FullName}, Size={fi.Length} bytes, LastWriteTimeUtc={fi.LastWriteTimeUtc}");
+}
+else
+{
+    Console.WriteLine($"[BOOT-FATAL] configPath resolved to {configPath} but file does not exist!");
 }
 
-// 1. Services
-builder.Services.AddControllers();
-builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(options =>
+// Bootstrap logger so startup failures (before host is built) are still captured
+Log.Logger = new LoggerConfiguration()
+    .ReadFrom.Configuration(new ConfigurationBuilder()
+        .AddJsonFile(configPath, optional: false, reloadOnChange: true)
+        .Build())
+    .CreateLogger();
+
+try
 {
-    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    var assembly = Assembly.GetEntryAssembly();
+    Log.Information("Starting service {ServiceName}, version {Version}",
+        assembly?.GetName().Name, assembly?.GetName().Version);
+    Log.Information("Using config file: {ConfigPath}", configPath);
+
+    var builder = WebApplication.CreateBuilder(args);
+
+    builder.Configuration.Sources.Clear();
+    builder.Configuration
+        .AddJsonFile(configPath, optional: false, reloadOnChange: true)
+        .AddEnvironmentVariables();
+
+    builder.Host.UseSerilog();
+
+    if (builder.Environment.IsDevelopment())
     {
-        Name = "Authorization",
-        Type = SecuritySchemeType.Http,
-        Scheme = "Bearer",
-        BearerFormat = "JWT",
-        In = ParameterLocation.Header,
-        Description = "Enter JWT token"
-    });
-    options.AddSecurityRequirement(new OpenApiSecurityRequirement
+        IdentityModelEventSource.ShowPII = true;
+    }
+
+    // ---- Controllers / Swagger ----
+    builder.Services.AddControllers();
+    builder.Services.AddEndpointsApiExplorer();
+    builder.Services.AddSwaggerGen(options =>
     {
+        options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
         {
-            new OpenApiSecurityScheme
+            Name = "Authorization",
+            Type = SecuritySchemeType.Http,
+            Scheme = "Bearer",
+            BearerFormat = "JWT",
+            In = ParameterLocation.Header,
+            Description = "Enter JWT token"
+        });
+        options.AddSecurityRequirement(new OpenApiSecurityRequirement
+        {
             {
-                Reference = new OpenApiReference
+                new OpenApiSecurityScheme
                 {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
-    });
-});
-
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
-    {
-        var jwt = builder.Configuration.GetSection("Jwt");
-
-
-        var secretKey = jwt["SecretKey"]
-            ?? throw new InvalidOperationException("JWT SecretKey is missing");
-
-        Console.WriteLine($"[{secretKey}] len={secretKey.Length} bytes={Convert.ToHexString(Encoding.UTF8.GetBytes(secretKey))}");
-
-        // Plain SymmetricSecurityKey - no custom crypto provider needed.
-        // HMACSHA256 handles any key length internally.
-        var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
-
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = securityKey,
-
-            // NestJS default is HS256 - lock this down explicitly so a token
-            // signed with "none" or a different alg can't sneak through.
-            ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 },
-
-            // Flip these to true once you know the issuer/audience your
-            // user-service sets (jwt.sign({...}, secret, { issuer, audience }))
-            ValidateIssuer = false,
-            ValidateAudience = false,
-            // ValidIssuer = "user-service",
-            // ValidAudience = "tax-system-api",
-
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.FromSeconds(30),
-
-            // NestJS/jsonwebtoken payloads typically use "sub" for user id
-            // and a custom "roles" claim rather than the long Microsoft URIs.
-            // Map them so [Authorize(Roles = "...")] and User.Identity.Name work.
-            NameClaimType = "sub",
-            RoleClaimType = "roles"
-        };
-
-        options.Events = new JwtBearerEvents
-        {
-            OnAuthenticationFailed = ctx =>
-            {
-                var logger = ctx.HttpContext.RequestServices
-                    .GetRequiredService<ILoggerFactory>()
-                    .CreateLogger("JwtAuth");
-                logger.LogWarning(ctx.Exception, "JWT validation failed");
-                return Task.CompletedTask;
+                    Reference = new OpenApiReference
+                    {
+                        Type = ReferenceType.SecurityScheme,
+                        Id = "Bearer"
+                    }
+                },
+                Array.Empty<string>()
             }
-        };
+        });
     });
 
-builder.Services.AddAuthorization();
+    // ---- Authentication ----
+    builder.Services
+        .AddOptions<JwtSettings>()
+        .Bind(builder.Configuration.GetSection(JwtSettings.SectionName));
 
-// 2. App services
-builder.Services.AddScoped<ITaxLedger, FileTaxLedger>();
-builder.Services.AddScoped<ITaxService, TaxService>();
+    builder.Services.ConfigureOptions<ConfigureJwtBearerOptions>();
+    builder.Services
+        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+        .AddJwtBearer();
 
-var app = builder.Build();
+    builder.Services.AddAuthorization();
 
-// 3. Pipeline
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
+    // ---- App services ----
+    builder.Services.AddScoped<ITaxLedger, FileTaxLedger>();
+    builder.Services.AddScoped<ITaxService, TaxService>();
+
+    var app = builder.Build();
+
+    app.UseSerilogRequestLogging(); // structured request/response logging
+
+    if (app.Environment.IsDevelopment())
+    {
+        app.UseSwagger();
+        app.UseSwaggerUI();
+    }
+
+    app.UseHttpsRedirection();
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.MapControllers();
+    app.Run();
 }
-
-app.UseHttpsRedirection();
-app.UseAuthentication();
-app.UseAuthorization();
-app.MapControllers();
-app.Run();
+catch (Exception ex)
+{
+    Log.Fatal(ex, "Application failed to start correctly.");
+}
+finally
+{
+    Log.CloseAndFlush();
+}
