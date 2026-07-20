@@ -1,4 +1,5 @@
 ﻿// TaxSystem.Api/Controllers/TaxController.cs
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TaxSystem.Core.Dtos;
 using TaxSystem.Core.Interfaces;
@@ -17,6 +18,13 @@ public class TaxController : ControllerBase
     {
         _taxService = taxService;
         _logger = logger;
+    }
+
+    [HttpGet]
+    [Authorize]
+    public IActionResult Get()
+    {
+        return Ok("Protected data");
     }
 
     [HttpPost("calculate")]
