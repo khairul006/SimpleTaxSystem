@@ -26,6 +26,11 @@ public class ConfigureJwtBearerOptions : IConfigureNamedOptions<JwtBearerOptions
 
     public void Configure(JwtBearerOptions options)
     {
+        // Keep claim types exactly as they appear in the JWT (no renaming to
+        // long Microsoft ClaimTypes URIs) — NestJS tokens use short names
+        // like "id", "roles", "username", and we want to match those exactly.
+        options.MapInboundClaims = false;
+
         var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.SecretKey));
 
         options.TokenValidationParameters = new TokenValidationParameters
@@ -39,12 +44,19 @@ public class ConfigureJwtBearerOptions : IConfigureNamedOptions<JwtBearerOptions
             ValidAudience = _jwtSettings.ValidAudience,
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromSeconds(_jwtSettings.ClockSkewSeconds),
-            NameClaimType = "sub",
-            RoleClaimType = "roles"
+            NameClaimType = "id",
+            // Don't set RoleClaimType here — the transformer above adds real
+            // ClaimTypes.Role claims, so the default RoleClaimType (ClaimTypes.Role) applies.
         };
 
         options.Events = new JwtBearerEvents
         {
+            OnTokenValidated = ctx =>
+            {
+                var claims = ctx.Principal?.Claims.Select(c => new { c.Type, c.Value });
+                Log.Information("JWT validated. Claims: {@Claims}", claims);
+                return Task.CompletedTask;
+            },
             OnAuthenticationFailed = ctx =>
             {
                 Log.Warning(ctx.Exception, "JWT validation failed");

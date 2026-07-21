@@ -1,6 +1,8 @@
 ﻿// TaxSystem.Api/Controllers/TaxController.cs
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using System.Security.Claims;
+using TaxSystem.Api.Security;
 using TaxSystem.Core.Dtos;
 using TaxSystem.Core.Interfaces;
 
@@ -20,8 +22,16 @@ public class TaxController : ControllerBase
         _logger = logger;
     }
 
-    [HttpGet]
     [Authorize]
+    [HttpGet("me")]
+    public IActionResult Me()
+    {
+        var allClaims = User.Claims.Select(c => new { c.Type, c.Value }).ToList();
+        return Ok(new { allClaims });
+    }
+
+    [HttpGet]
+    [Authorize(Roles = Roles.Admin)]
     public IActionResult Get()
     {
         return Ok("Protected data");

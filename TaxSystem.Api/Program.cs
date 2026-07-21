@@ -1,4 +1,5 @@
 // TaxSystem.Api/Program.cs
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Logging;
@@ -8,6 +9,7 @@ using Serilog;
 using System.Reflection;
 using System.Text;
 using TaxSystem.Api.Configs;
+using TaxSystem.Api.Security;
 using TaxSystem.Core.Interfaces;
 using TaxSystem.Infrastructure.Persistence;
 using TaxSystem.Infrastructure.Services;
@@ -95,9 +97,24 @@ try
         .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         .AddJwtBearer();
 
-    builder.Services.AddAuthorization();
+
+    // ---- Authorization ----
+    builder.Services.AddAuthorization(options =>
+    {
+        options.AddPolicy("SuperAdminOnly", policy =>
+            policy.RequireRole(Roles.SuperAdmin));
+
+        options.AddPolicy("AdminOrAbove", policy =>
+            policy.RequireRole(Roles.Admin, Roles.SuperAdmin));
+
+        // Example of a custom claims-based policy, not just role-based
+        options.AddPolicy("CanManageTax", policy =>
+            policy.RequireAssertion(ctx =>
+                ctx.User.IsInRole(Roles.Admin) || ctx.User.IsInRole(Roles.SuperAdmin)));
+    });
 
     // ---- App services ----
+    builder.Services.AddTransient<IClaimsTransformation, RolesClaimsTransformer>();
     builder.Services.AddScoped<ITaxLedger, FileTaxLedger>();
     builder.Services.AddScoped<ITaxService, TaxService>();
 
